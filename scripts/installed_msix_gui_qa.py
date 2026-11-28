@@ -94,6 +94,22 @@ def named_button(window, names: set[str]):
                 matches.append(button)
         except Exception:
             continue
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        # Tk classic buttons can be omitted from the UIA Button tree on hosted
+        # Windows runners. Inspect native HWND Button controls as a read-only fallback.
+        try:
+            from pywinauto import Desktop
+            native = Desktop(backend="win32").window(handle=window.handle)
+            for button in native.descendants(class_name="Button"):
+                try:
+                    if button.window_text().strip() in names:
+                        matches.append(button)
+                except Exception:
+                    continue
+        except Exception:
+            pass
     if len(matches) != 1:
         raise RuntimeError(f"Expected one button from {sorted(names)!r}; found {len(matches)}")
     return matches[0]

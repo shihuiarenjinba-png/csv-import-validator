@@ -22,6 +22,8 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
     def test_driver_uses_actual_advanced_key_input_and_no_store_write(self):
         source = (ROOT / "scripts" / "installed_msix_gui_qa.py").read_text(encoding="utf-8")
         self.assertIn('named_button(window, {"詳細設定", "Advanced settings"})', source)
+        self.assertIn('Desktop(backend="win32")', source)
+        self.assertIn('descendants(class_name="Button")', source)
         self.assertIn('set_text(edits[3], "id")', source)
         self.assertIn('"store_write_performed": False', source)
         self.assertIn('"certification_executed": False', source)
