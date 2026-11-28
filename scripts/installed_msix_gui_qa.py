@@ -209,6 +209,36 @@ def validate_result(folder: Path, required_codes: set[str] | None = None) -> dic
             "finding_codes": sorted(code for code in codes if code)}
 
 
+def window_geometry_report(window) -> dict:
+    """Record non-sensitive geometry/class metadata for the installed GUI surface."""
+    result = {"window": list(window.rectangle()), "uia_children": [], "win32_children": []}
+    try:
+        for control in window.descendants()[:160]:
+            try:
+                result["uia_children"].append({
+                    "type": control.element_info.control_type,
+                    "class": control.element_info.class_name,
+                    "rect": list(control.rectangle()),
+                })
+            except Exception:
+                continue
+    except Exception:
+        pass
+    try:
+        from pywinauto import Desktop
+        native = Desktop(backend="win32").window(handle=window.handle)
+        for control in native.descendants()[:160]:
+            try:
+                result["win32_children"].append({
+                    "class": control.class_name(), "rect": list(control.rectangle()),
+                })
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return result
+
+
 def click_file_entry(window, slot: str) -> tuple[int, int]:
     """Focus one of the two source-defined CSV/XLSX path entries."""
     from pywinauto.mouse import click
@@ -301,6 +331,7 @@ def main() -> int:
 
     window = find_window_by_pid(Desktop, args.process_id)
     Application(backend="uia").connect(process=args.process_id, timeout=20)
+    print("DCA_INSTALLED_WINDOW_MAP=" + json.dumps(window_geometry_report(window), separators=(",", ":")))
     window.set_focus()
     screenshots.append(capture(window, run_root / "installed-msix-initial.png"))
     title_before = window.window_text()
