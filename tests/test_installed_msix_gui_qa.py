@@ -21,8 +21,8 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
 
     def test_driver_uses_source_bound_tk_interactions_and_no_store_write(self):
         source = (ROOT / "scripts" / "installed_msix_gui_qa.py").read_text(encoding="utf-8")
-        self.assertIn('clipboard.SetData(value)', source)
-        self.assertIn('clipboard.GetData()', source)
+        self.assertIn('pyperclip.copy(value)', source)
+        self.assertIn('pyperclip.paste()', source)
         self.assertIn('click_source_button(window, "compare")', source)
         self.assertIn('"advanced": (0.085, 0.562)', source)
         self.assertIn('click_file_entry(window, "baseline")', source)
@@ -75,7 +75,7 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
             "TEST_SIGNED_DERIVATIVE_ONLY=TRUE", "certification_submission_authorized",
         ):
             self.assertIn(required, source)
-        self.assertIn("python -m pip install -r candidate-source/requirements.txt pywinauto psutil pillow", source)
+        self.assertIn("python -m pip install -r candidate-source/requirements.txt pywinauto psutil pillow pyperclip", source)
         self.assertNotIn("uploader.run --execute", source)
 
 

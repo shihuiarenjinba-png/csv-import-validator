@@ -256,11 +256,12 @@ def click_file_entry(window, slot: str) -> tuple[int, int]:
 
 def type_focused(window, value: str) -> None:
     """Paste synthetic input and read it back from the focused Tk entry."""
-    from pywinauto import clipboard
-    clipboard.SetData(value)
+    import pyperclip
+    pyperclip.copy(value)
     window.type_keys("^a^v")
+    time.sleep(0.1)
     window.type_keys("^a^c")
-    actual = clipboard.GetData()
+    actual = pyperclip.paste()
     if actual != value:
         raise RuntimeError("DCA Tk entry did not retain the synthetic QA text")
     window.type_keys("{END}")

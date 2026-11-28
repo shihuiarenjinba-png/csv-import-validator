@@ -363,7 +363,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          python -m pip install -r candidate-source/requirements.txt pywinauto psutil pillow
+          python -m pip install -r candidate-source/requirements.txt pywinauto psutil pillow pyperclip
           if ($LASTEXITCODE -ne 0) { throw 'DCA/UI QA dependency installation failed.' }
       - name: Verify archived candidate source, artifact evidence, SHA and Manifest
         shell: pwsh
