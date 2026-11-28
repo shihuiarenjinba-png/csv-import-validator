@@ -245,18 +245,48 @@ def click_file_entry(window, slot: str) -> tuple[int, int]:
     """Focus one of the two source-defined CSV/XLSX path entries."""
     from pywinauto.mouse import click
     rect = window.rectangle()
-    row_y = {"baseline": 0.37, "current": 0.51}.get(slot)
+    row_y = {"baseline": 0.377, "current": 0.505}.get(slot)
     if row_y is None:
         raise ValueError(f"Unknown DCA file entry slot: {slot}")
-    point = (rect.left + round(rect.width() * 0.35), rect.top + round(rect.height() * row_y))
+    point = (rect.left + round(rect.width() * 0.465), rect.top + round(rect.height() * row_y))
     window.set_focus()
     click(button="left", coords=point)
     return point
 
 
 def type_focused(window, value: str) -> None:
-    window.type_keys("^a")
-    window.type_keys(value, with_spaces=True, pause=0.001)
+    """Paste synthetic input and read it back from the focused Tk entry."""
+    from pywinauto import clipboard
+    clipboard.SetData(value)
+    window.type_keys("^a^v")
+    window.type_keys("^a^c")
+    actual = clipboard.GetData()
+    if actual != value:
+        raise RuntimeError("DCA Tk entry did not retain the synthetic QA text")
+    window.type_keys("{END}")
+
+
+def click_source_button(window, button: str) -> tuple[int, int]:
+    """Click a button using the exact app layout confirmed by Windows HWND bounds."""
+    from pywinauto.mouse import click
+    rect = window.rectangle()
+    ratios = {"advanced": (0.085, 0.562), "compare": (0.089, 0.771)}
+    if button not in ratios:
+        raise ValueError(f"Unknown DCA source button: {button}")
+    x_ratio, y_ratio = ratios[button]
+    point = (rect.left + round(rect.width() * x_ratio), rect.top + round(rect.height() * y_ratio))
+    window.set_focus()
+    click(button="left", coords=point)
+    return point
+
+
+def click_key_entry(window) -> tuple[int, int]:
+    from pywinauto.mouse import click
+    rect = window.rectangle()
+    point = (rect.left + round(rect.width() * 0.439), rect.top + round(rect.height() * 0.699))
+    window.set_focus()
+    click(button="left", coords=point)
+    return point
 
 
 def capture(window, path: Path) -> dict:
@@ -361,13 +391,12 @@ def main() -> int:
     type_focused(window, str(baseline_csv))
     click_file_entry(window, "current")
     type_focused(window, str(current_csv))
-    window.type_keys("{TAB}{TAB}{SPACE}")  # current browse -> Advanced settings
-    window.type_keys("{TAB}{TAB}{TAB}")    # output entry -> output browse -> key entry
+    click_source_button(window, "advanced")
+    click_key_entry(window)
     type_focused(window, "id")
 
     def submit_compare(window) -> None:
-        # Current field -> browse -> Advanced toggle -> output field/browse -> key -> Compare.
-        window.type_keys("{TAB}" * 6 + "{ENTER}")
+        click_source_button(window, "compare")
 
     def run_compare(current: Path, expected_codes: set[str] | None, shot: str) -> dict:
         before = {item.resolve() for item in output_root.glob("drift_audit_*") if item.is_dir()}
