@@ -211,14 +211,16 @@ def validate_result(folder: Path, required_codes: set[str] | None = None) -> dic
 
 def window_geometry_report(window) -> dict:
     """Record non-sensitive geometry/class metadata for the installed GUI surface."""
-    result = {"window": list(window.rectangle()), "uia_children": [], "win32_children": []}
+    def box(rect):
+        return [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)]
+    result = {"window": box(window.rectangle()), "uia_children": [], "win32_children": []}
     try:
         for control in window.descendants()[:160]:
             try:
                 result["uia_children"].append({
                     "type": control.element_info.control_type,
                     "class": control.element_info.class_name,
-                    "rect": list(control.rectangle()),
+                    "rect": box(control.rectangle()),
                 })
             except Exception:
                 continue
@@ -230,7 +232,7 @@ def window_geometry_report(window) -> dict:
         for control in native.descendants()[:160]:
             try:
                 result["win32_children"].append({
-                    "class": control.class_name(), "rect": list(control.rectangle()),
+                    "class": control.class_name(), "rect": box(control.rectangle()),
                 })
             except Exception:
                 continue
