@@ -209,6 +209,24 @@ def validate_result(folder: Path, required_codes: set[str] | None = None) -> dic
             "finding_codes": sorted(code for code in codes if code)}
 
 
+def click_file_entry(window, slot: str) -> tuple[int, int]:
+    """Focus one of the two source-defined CSV/XLSX path entries."""
+    from pywinauto.mouse import click
+    rect = window.rectangle()
+    row_y = {"baseline": 0.37, "current": 0.51}.get(slot)
+    if row_y is None:
+        raise ValueError(f"Unknown DCA file entry slot: {slot}")
+    point = (rect.left + round(rect.width() * 0.35), rect.top + round(rect.height() * row_y))
+    window.set_focus()
+    click(button="left", coords=point)
+    return point
+
+
+def type_focused(window, value: str) -> None:
+    window.type_keys("^a")
+    window.type_keys(value, with_spaces=True, pause=0.001)
+
+
 def capture(window, path: Path) -> dict:
     """Capture the visible installed-app window, with a Windows desktop fallback.
 
@@ -303,23 +321,26 @@ def main() -> int:
     except Exception as exc:
         raise RuntimeError(f"Installed app language switch failed: {exc}") from exc
 
-    # The DCA UI only exposes the key-column entry inside Advanced settings.
-    named_button(window, {"詳細設定", "Advanced settings"}).click_input()
-    edits = visible_edits(window, Desktop)
-    if len(edits) < 4:
-        controls = [{"type": item.element_info.control_type, "name": item.window_text()}
-                    for item in window.descendants()[:100]]
-        (run_root / "installed-ui-controls.json").write_text(json.dumps(controls, ensure_ascii=False, indent=2), encoding="utf-8")
-        raise RuntimeError(f"Installed app did not expose baseline/current/output/key entries; visible edit count={len(edits)}")
+    # The Tk widgets are not exposed by the hosted Windows Server UIA tree.
+    # Focus the source-defined baseline/current entries, then use the stable
+    # Tk tab order to reveal Advanced settings, set key column, and invoke Compare.
+    click_file_entry(window, "baseline")
+    type_focused(window, str(baseline_csv))
+    click_file_entry(window, "current")
+    type_focused(window, str(current_csv))
+    window.type_keys("{TAB}{TAB}{SPACE}")  # current browse -> Advanced settings
+    window.type_keys("{TAB}{TAB}{TAB}")    # output entry -> output browse -> key entry
+    type_focused(window, "id")
+
+    def submit_compare(window) -> None:
+        # Current field -> browse -> Advanced toggle -> output field/browse -> key -> Compare.
+        window.type_keys("{TAB}" * 6 + "{ENTER}")
 
     def run_compare(current: Path, expected_codes: set[str] | None, shot: str) -> dict:
-        baseline = baseline_csv
         before = {item.resolve() for item in output_root.glob("drift_audit_*") if item.is_dir()}
-        window.set_focus()
-        set_text(edits[0], str(baseline))
-        set_text(edits[1], str(current))
-        set_text(edits[3], "id")
-        compare_button(window).click_input()
+        click_file_entry(window, "current")
+        type_focused(window, str(current))
+        submit_compare(window)
         result_folder = wait_new_result(output_root, before)
         result = validate_result(result_folder, expected_codes)
         screenshots.append(capture(window, run_root / shot))
@@ -338,11 +359,11 @@ def main() -> int:
         checks.append({"id": "default_output_and_reopened_files", "status": "PASS",
                        "details": {"root": str(expected_output), "csv": csv_result, "xlsx": xlsx_result}})
 
-        window.set_focus()
-        set_text(edits[0], str(baseline_csv))
-        set_text(edits[1], str(invalid_csv))
-        set_text(edits[3], "id")
-        compare_button(window).click_input()
+        click_file_entry(window, "baseline")
+        type_focused(window, str(baseline_csv))
+        click_file_entry(window, "current")
+        type_focused(window, str(invalid_csv))
+        submit_compare(window)
         dialog = wait_for(lambda: next((item for item in Desktop(backend="uia").windows()
                                       if item.is_visible() and item.element_info.control_type == "Window"
                                       and item.window_text() in {"Comparison failed", "監査失敗"}), None),

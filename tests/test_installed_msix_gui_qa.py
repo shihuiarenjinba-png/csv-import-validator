@@ -14,17 +14,17 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
         for required in (
             "--package-sha256", "candidate_package_sha256", "csv_compare_anomaly_detection",
             "xlsx_compare_anomaly_detection", "default_output_and_reopened_files",
-            "language_switch", "normal_exit", "aumid_relaunch", "screenshots", "screen-relative", "install_bilingual_ui",
+            "language_switch", "normal_exit", "aumid_relaunch", "screenshots", "screen-relative", "click_file_entry", "{TAB}", "install_bilingual_ui",
             "INSTALLED_PACKAGE_FUNCTIONAL_QA_PASS",
         ):
             self.assertIn(required, source)
 
-    def test_driver_uses_actual_advanced_key_input_and_no_store_write(self):
+    def test_driver_uses_source_bound_tk_interactions_and_no_store_write(self):
         source = (ROOT / "scripts" / "installed_msix_gui_qa.py").read_text(encoding="utf-8")
-        self.assertIn('named_button(window, {"詳細設定", "Advanced settings"})', source)
-        self.assertIn('Desktop(backend="win32")', source)
-        self.assertIn('descendants(class_name="Button")', source)
-        self.assertIn('set_text(edits[3], "id")', source)
+        self.assertIn('window.type_keys("{TAB}{TAB}{SPACE}")', source)
+        self.assertIn('window.type_keys("{TAB}" * 6 + "{ENTER}")', source)
+        self.assertIn('click_file_entry(window, "baseline")', source)
+        self.assertIn('click_file_entry(window, "current")', source)
         self.assertIn('"store_write_performed": False', source)
         self.assertIn('"certification_executed": False', source)
         self.assertIn('"publish_executed": False', source)
