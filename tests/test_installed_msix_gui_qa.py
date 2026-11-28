@@ -76,9 +76,9 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
         ):
             self.assertIn(required, source)
         self.assertIn("python -m pip install -r candidate-source/requirements.txt pywinauto psutil pillow pyperclip", source)
+        self.assertIn("github.event_name == 'pull_request' && github.head_ref == 'codex/dca-per-user-qa-current-20261128'", source)
         self.assertNotIn("uploader.run --execute", source)
 
 
 if __name__ == "__main__":
     unittest.main()
-
