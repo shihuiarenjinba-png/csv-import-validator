@@ -127,10 +127,33 @@ def validate_result(folder: Path, required_codes: set[str] | None = None) -> dic
 
 
 def capture(window, path: Path) -> dict:
-    image = window.capture_as_image()
+    """Capture the visible installed-app window, with a Windows desktop fallback.
+
+    UIA wrappers can return None from capture_as_image on hosted Windows runners.
+    In that case use the actual on-screen window rectangle; fail closed if neither
+    capture source produces an image.
+    """
+    image = None
+    capture_error = None
+    capture_method = "uia"
+    try:
+        image = window.capture_as_image()
+    except Exception as exc:
+        capture_error = f"{type(exc).__name__}: {exc}"
+    if image is None:
+        capture_method = "desktop_imagegrab"
+        try:
+            from PIL import ImageGrab
+            rect = window.rectangle()
+            image = ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True)
+        except Exception as exc:
+            detail = f"; UIA capture: {capture_error}" if capture_error else ""
+            raise RuntimeError(f"Could not capture installed app window: {type(exc).__name__}: {exc}{detail}") from exc
+    if image is None or not getattr(image, "size", None):
+        raise RuntimeError("Installed-app screenshot capture returned no image")
     image.save(path)
     return {"file": path.name, "sha256": sha256(path), "size_bytes": path.stat().st_size,
-            "dimensions": list(image.size)}
+            "dimensions": list(image.size), "capture_method": capture_method}
 
 
 def main() -> int:

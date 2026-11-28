@@ -28,6 +28,30 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
         self.assertIn('"publish_executed": False', source)
         self.assertNotIn("PARTNER_CENTER_CDP_URL", source)
 
+    def test_screenshot_capture_falls_back_when_uia_returns_none(self):
+        import importlib.util
+        import sys
+        import tempfile
+        import types
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("installed_msix_gui_qa", ROOT / "scripts" / "installed_msix_gui_qa.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        class Image:
+            size = (80, 40)
+            def save(self, path): Path(path).write_bytes(b"image-bytes")
+        class Window:
+            def capture_as_image(self): return None
+            def rectangle(self): return types.SimpleNamespace(left=1, top=2, right=81, bottom=42)
+        pil = types.ModuleType("PIL")
+        imagegrab = types.ModuleType("PIL.ImageGrab")
+        imagegrab.grab = lambda **kwargs: Image()
+        pil.ImageGrab = imagegrab
+        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {"PIL": pil, "PIL.ImageGrab": imagegrab}):
+            result = module.capture(Window(), Path(temp) / "window.png")
+        self.assertEqual(result["capture_method"], "desktop_imagegrab")
+        self.assertEqual(result["dimensions"], [80, 40])
+        self.assertEqual(result["size_bytes"], len(b"image-bytes"))
     def test_exact_candidate_workflow_is_pinned_and_separate_from_build(self):
         source = (ROOT / ".github" / "workflows" / "store-msix-candidate.yml").read_text(encoding="utf-8")
         for required in (
