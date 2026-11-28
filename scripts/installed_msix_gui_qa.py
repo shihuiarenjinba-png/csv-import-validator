@@ -111,7 +111,31 @@ def named_button(window, names: set[str]):
         except Exception:
             pass
     if len(matches) != 1:
-        raise RuntimeError(f"Expected one button from {sorted(names)!r}; found {len(matches)}")
+        labels = []
+        try:
+            for control in window.descendants()[:100]:
+                try:
+                    label = control.window_text().strip()
+                    if label:
+                        labels.append(f"{control.element_info.control_type}:{label[:80]}")
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        try:
+            from pywinauto import Desktop
+            native = Desktop(backend="win32").window(handle=window.handle)
+            for control in native.descendants()[:100]:
+                try:
+                    label = control.window_text().strip()
+                    if label:
+                        labels.append(f"win32:{control.class_name()}:{label[:80]}")
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        labels = list(dict.fromkeys(labels))
+        raise RuntimeError(f"Expected one button from {sorted(names)!r}; found {len(matches)}; visible control labels={labels[:60]!r}")
     return matches[0]
 
 
