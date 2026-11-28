@@ -463,7 +463,7 @@ def main() -> int:
         type_focused(window, str(invalid_csv))
         submit_compare(window)
         dialog, dialog_text, dialog_diagnostics = wait_for(
-            lambda: (lambda result: result[:2] if result[0] is not None else None)(
+            lambda: (lambda result: result if result[0] is not None else None)(
                 duplicate_header_dialog(Desktop, window.handle)),
             timeout=30, description="invalid CSV duplicate-header error dialog")
         if "duplicate" not in dialog_text.casefold() and "重複" not in dialog_text and "column names" not in dialog_text.casefold() and "列名" not in dialog_text:

@@ -27,6 +27,8 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
         self.assertIn('"advanced": (0.085, 0.562)', source)
         self.assertIn('click_file_entry(window, "baseline")', source)
         self.assertIn('click_file_entry(window, "current")', source)
+        self.assertIn("lambda result: result if result[0] is not None else None", source)
+        self.assertNotIn("result[:2] if result[0] is not None", source)
         self.assertIn('"store_write_performed": False', source)
         self.assertIn('"certification_executed": False', source)
         self.assertIn('"publish_executed": False', source)
