@@ -15,8 +15,14 @@ on:
         type: boolean
         required: true
         default: false
+      qa_existing_candidate_1_0_1_0:
+        description: Functional QA the frozen Artifact 15267053130 without rebuilding or approving it
+        type: boolean
+        required: true
+        default: false
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -316,3 +322,102 @@ jobs:
           path: store-output/**
           if-no-files-found: warn
           retention-days: 30
+
+
+  qa-existing-frozen-candidate-1-0-1-0:
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/dca-per-user-qa-current-20261128' && inputs.qa_existing_candidate_1_0_1_0) || (github.event_name == 'push' && github.ref == 'refs/heads/codex/dca-per-user-qa-current-20261128')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout exact candidate source for manifest verification
+        uses: actions/checkout@v7
+        with:
+          ref: 4ae2574982adf0cfd5aabc31f55f27b555283904
+          path: candidate-source
+          fetch-depth: 1
+      - name: Checkout candidate functional QA driver
+        uses: actions/checkout@v7
+        with:
+          ref: codex/dca-per-user-qa-current-20261128
+          path: candidate-qa-driver
+          fetch-depth: 1
+      - name: Checkout shared Windows-all-auto signer and installer
+        uses: actions/checkout@v4
+        with:
+          repository: shihuiarenjinba-png/Windows-all-auto
+          ref: bfcdb75f516edb5ffab0560b86fad61806c5e280
+          path: shared-windows-all-auto
+      - name: Download the exact prior Actions artifact by ID
+        uses: actions/download-artifact@v7
+        with:
+          repository: shihuiarenjinba-png/csv-import-validator
+          run-id: '46154390667'
+          artifact-ids: '15267053130'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/dca-frozen-candidate-artifact
+      - name: Set up Python and install DCA plus UI QA dependencies
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Install package and UI automation dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install -r candidate-source/requirements.txt pywinauto psutil
+          if ($LASTEXITCODE -ne 0) { throw 'DCA/UI QA dependency installation failed.' }
+      - name: Verify archived candidate source, artifact evidence, SHA and Manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expectedSha = '5e21356f6e589cc1075099887b44b63a69d7f6b44742d39a43c6f256ab5a361a'
+          $candidateRoot = Join-Path $env:RUNNER_TEMP 'dca-frozen-candidate-artifact'
+          $candidate = Get-ChildItem -LiteralPath $candidateRoot -Recurse -File -Filter 'DataContractSchemaDrift_1.0.1.0_x64.msix' | Select-Object -First 1
+          if (-not $candidate) { throw 'Artifact 15267053130 did not contain the expected candidate MSIX.' }
+          $evidencePath = Join-Path $candidate.DirectoryName 'BUILD_EVIDENCE.json'
+          $approvalPath = Join-Path $candidate.DirectoryName 'PROVISIONAL_CANDIDATE_NOT_APPROVED.json'
+          if (-not (Test-Path -LiteralPath $evidencePath) -or -not (Test-Path -LiteralPath $approvalPath)) { throw 'Artifact build/provisional evidence is incomplete.' }
+          $build = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
+          $approval = Get-Content -LiteralPath $approvalPath -Raw | ConvertFrom-Json
+          $actual = (Get-FileHash -LiteralPath $candidate.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $expectedSha -or ([string]$build.msix_sha256).ToLowerInvariant() -cne $expectedSha) { throw 'Frozen candidate SHA does not match its pinned hash and build receipt.' }
+          if ($build.source_sha -cne '4ae2574982adf0cfd5aabc31f55f27b555283904' -or $build.msix_version -cne '1.0.1.0') { throw 'Candidate source or version binding mismatch.' }
+          if ($approval.upload_approved -ne $false -or $approval.owner_version_approval -ne $false -or
+              $approval.certification_submission_authorized -ne $false -or $approval.publish_authorized -ne $false) {
+            throw 'Candidate approval boundary was changed.'
+          }
+          $verification = Join-Path $env:RUNNER_TEMP 'candidate-msix-verification.json'
+          python candidate-source/store/verify_msix_candidate.py --msix $candidate.FullName --provisional-version 1.0.1.0 --json | Set-Content -LiteralPath $verification -Encoding UTF8
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned candidate manifest verifier failed.' }
+          $check = Get-Content -LiteralPath $verification -Raw | ConvertFrom-Json
+          if ($check.valid -ne $true -or $check.msix.sha256 -cne $expectedSha -or $check.version -cne '1.0.1.0') { throw 'Candidate manifest verification receipt mismatch.' }
+          "DCA_CANDIDATE_PACKAGE=$($candidate.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "DCA_CANDIDATE_SHA=$actual" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host 'CANDIDATE_ARTIFACT_ID=15267053130; SOURCE=4ae2574982adf0cfd5aabc31f55f27b555283904; VERSION=1.0.1.0; APPROVAL=FALSE'
+      - name: Test sign a copy, install, activate, and run DCA functional GUI QA
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'dca-installed-candidate-functional-qa'
+          $helper = Join-Path $PWD 'shared-windows-all-auto/scripts/test_sign_msix_copy.ps1'
+          $driver = Join-Path $PWD 'candidate-qa-driver/scripts/installed_msix_gui_qa.py'
+          & $helper -Package $env:DCA_CANDIDATE_PACKAGE -ExpectedSha256 $env:DCA_CANDIDATE_SHA `
+            -IdentityName 'OkinawaDesktopTools.DataContractAuditor' `
+            -Publisher 'CN=46263F21-A700-41DB-8C9B-114C22FB82FC' `
+            -Version '1.0.1.0' -Architecture x64 -ApplicationId 'DataContractSchemaDrift' `
+            -LaunchMode ProcessLaunch -PostLaunchScript $driver -OperationTimeoutSeconds 900 -OutputDirectory $evidence
+          if ($LASTEXITCODE -ne 0) { throw "Installed DCA candidate functional QA failed: $LASTEXITCODE" }
+          $functional = Get-ChildItem -LiteralPath $evidence -File -Filter 'installed-msix-functional-qa-*.json' | Select-Object -First 1
+          if (-not $functional) { throw 'Installed-package functional QA receipt is missing.' }
+          $receipt = Get-Content -LiteralPath $functional.FullName -Raw | ConvertFrom-Json
+          if ($receipt.status -cne 'INSTALLED_PACKAGE_FUNCTIONAL_QA_PASS' -or $receipt.candidate_package_sha256 -cne $env:DCA_CANDIDATE_SHA) { throw 'Installed DCA functional QA receipt does not bind to the frozen candidate.' }
+          if (@($receipt.checks | Where-Object { $_.status -cne 'PASS' }).Count -gt 0) { throw 'Installed DCA functional QA has failed checks.' }
+          Write-Host 'INSTALLED_MSIX_GUI_QA=PASS; TEST_SIGNED_DERIVATIVE_ONLY=TRUE; STORE_WRITE=FALSE'
+      - name: Preserve installed-package functional QA receipt and screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dca-installed-msix-functional-qa-candidate-15267053130-${{ github.run_id }}
+          path: ${{ runner.temp }}/dca-installed-candidate-functional-qa/**
+          if-no-files-found: warn
+          retention-days: 90

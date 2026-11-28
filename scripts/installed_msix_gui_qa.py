@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+import shutil
+from datetime import datetime, timezone
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def wait_for(predicate, timeout: float = 90.0, description: str = "operation"):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            last = predicate()
+            if last:
+                return last
+        except Exception:
+            pass
+        time.sleep(0.25)
+    raise TimeoutError(f"Timed out waiting for {description}")
+
+
+def visible_edits(window, Desktop):
+    controls = []
+    for control in window.descendants(control_type="Edit"):
+        try:
+            if control.is_visible() and control.is_enabled():
+                controls.append(control)
+        except Exception:
+            continue
+    if len(controls) < 2:
+        controls = []
+        for control in Desktop(backend="win32").window(handle=window.handle).descendants(class_name="Edit"):
+            try:
+                if control.is_visible() and control.is_enabled():
+                    controls.append(control)
+            except Exception:
+                continue
+    return controls
+
+
+def set_text(control, value: str) -> None:
+    try:
+        control.set_edit_text(value)
+    except Exception:
+        control.set_focus()
+        control.type_keys("^a")
+        control.type_keys(value, with_spaces=False, pause=0.001)
+
+
+def find_window_by_pid(Desktop, process_id: int, timeout: float = 40.0):
+    return wait_for(
+        lambda: next((window for window in Desktop(backend="uia").windows(process=process_id)
+                      if window.is_visible() and "Data Contract" in window.window_text()
+                      or window.is_visible() and "データ契約" in window.window_text()), None),
+        timeout=timeout, description=f"installed app window for PID {process_id}")
+
+
+def compare_button(window):
+    matches = []
+    for button in window.descendants(control_type="Button"):
+        try:
+            name = button.window_text().strip()
+            if name in {"③ Start comparison", "③ 比較を開始", "Start comparison", "比較を開始"}:
+                matches.append(button)
+        except Exception:
+            continue
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one compare button; found {len(matches)}")
+    return matches[0]
+
+
+def named_button(window, names: set[str]):
+    matches = []
+    for button in window.descendants(control_type="Button"):
+        try:
+            if button.window_text().strip() in names:
+                matches.append(button)
+        except Exception:
+            continue
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected one button from {sorted(names)!r}; found {len(matches)}")
+    return matches[0]
+
+
+def wait_new_result(output_root: Path, existing: set[Path], timeout: float = 120.0) -> Path:
+    def find():
+        candidates = [item for item in output_root.glob("drift_audit_*")
+                      if item.is_dir() and item.resolve() not in existing]
+        return candidates[0] if len(candidates) == 1 else None
+    return wait_for(find, timeout=timeout, description="one new default-output report folder")
+
+
+def validate_result(folder: Path, required_codes: set[str] | None = None) -> dict:
+    required_files = {"data_drift_audit.json", "data_drift_findings.csv", "generated_contract.json"}
+    actual = {item.name for item in folder.iterdir() if item.is_file()}
+    if not required_files.issubset(actual):
+        raise AssertionError(f"Output folder is missing files: {sorted(required_files - actual)}")
+    report = json.loads((folder / "data_drift_audit.json").read_text(encoding="utf-8"))
+    contract = json.loads((folder / "generated_contract.json").read_text(encoding="utf-8"))
+    with (folder / "data_drift_findings.csv").open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    codes = {item.get("code") for item in report.get("findings", [])}
+    codes.update(item.get("code") for item in rows)
+    if required_codes and not required_codes.issubset(codes):
+        raise AssertionError(f"Expected findings not present: {sorted(required_codes - codes)}")
+    if not isinstance(contract, dict) or not rows:
+        raise AssertionError("Audit output is empty or malformed")
+    return {"path": str(folder), "files": sorted(actual), "findings": len(report.get("findings", [])),
+            "finding_codes": sorted(code for code in codes if code)}
+
+
+def capture(window, path: Path) -> dict:
+    image = window.capture_as_image()
+    image.save(path)
+    return {"file": path.name, "sha256": sha256(path), "size_bytes": path.stat().st_size,
+            "dimensions": list(image.size)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--process-id", required=True, type=int)
+    parser.add_argument("--app-user-model-id", required=True)
+    parser.add_argument("--package-sha256", required=True)
+    parser.add_argument("--evidence-path", required=True, type=Path)
+    args = parser.parse_args()
+    if len(args.package_sha256) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in args.package_sha256):
+        parser.error("--package-sha256 must be a full SHA-256")
+
+    checks: list[dict] = []
+    screenshots: list[dict] = []
+    run_root = Path(os.environ["RUNNER_TEMP"]) / f"dca-installed-msix-functional-{args.package_sha256[:12]}-{uuid.uuid4().hex[:12]}"
+    run_root.mkdir(parents=True, exist_ok=False)
+    output_root = Path(os.environ["LOCALAPPDATA"]) / "DataContractAuditor" / "Results"
+    output_root.mkdir(parents=True, exist_ok=True)
+    work = run_root / "inputs"
+    work.mkdir()
+    baseline_csv = work / "baseline.csv"
+    current_csv = work / "current.csv"
+    invalid_csv = work / "invalid.csv"
+    current_xlsx = work / "current.xlsx"
+    baseline_csv.write_text("id,amount,status\n1,10,active\n2,20,active\n3,30,inactive\n4,40,active\n", encoding="utf-8")
+    current_csv.write_text("id,amount,status,new_flag\n1,10,active,Y\n2,200.5,pending,Y\n2,200.5,pending,N\n4,,active,N\n5,999.9,new,Y\n", encoding="utf-8")
+    invalid_csv.write_text("id,id\n1,2\n", encoding="utf-8")
+    try:
+        from openpyxl import Workbook
+        workbook = Workbook()
+        sheet = workbook.active
+        for row in [
+            ["id", "amount", "status", "new_flag"],
+            [1, 10, "active", "Y"], [2, 200.5, "pending", "Y"],
+            [2, 200.5, "pending", "N"], [4, None, "active", "N"], [5, 999.9, "new", "Y"],
+        ]:
+            sheet.append(row)
+        workbook.save(current_xlsx)
+    except Exception as exc:
+        raise RuntimeError(f"Could not create XLSX test input: {type(exc).__name__}: {exc}") from exc
+
+    from pywinauto import Desktop
+    from pywinauto.application import Application
+
+    window = find_window_by_pid(Desktop, args.process_id)
+    Application(backend="uia").connect(process=args.process_id, timeout=20)
+    window.set_focus()
+    screenshots.append(capture(window, run_root / "installed-msix-initial.png"))
+    title_before = window.window_text()
+
+    # Exercise the actual installed app's built-in language button in both directions.
+    try:
+        button = named_button(window, {"English"})
+        button.click_input()
+        title_en = wait_for(lambda: window.window_text() if "Data Contract Auditor" in window.window_text() else None,
+                            description="English app title")
+        named_button(window, {"日本語"}).click_input()
+        title_ja = wait_for(lambda: window.window_text() if "データ契約監査" in window.window_text() else None,
+                            description="Japanese app title")
+        named_button(window, {"English"}).click_input()
+        wait_for(lambda: window.window_text() if "Data Contract Auditor" in window.window_text() else None,
+                 description="English title after switching back")
+        checks.append({"id": "language_switch", "status": "PASS",
+                       "details": {"initial_title": title_before, "english_title": title_en, "japanese_title": title_ja}})
+    except Exception as exc:
+        raise RuntimeError(f"Installed app language switch failed: {exc}") from exc
+
+    # The DCA UI only exposes the key-column entry inside Advanced settings.
+    named_button(window, {"詳細設定", "Advanced settings"}).click_input()
+    edits = visible_edits(window, Desktop)
+    if len(edits) < 4:
+        controls = [{"type": item.element_info.control_type, "name": item.window_text()}
+                    for item in window.descendants()[:100]]
+        (run_root / "installed-ui-controls.json").write_text(json.dumps(controls, ensure_ascii=False, indent=2), encoding="utf-8")
+        raise RuntimeError(f"Installed app did not expose baseline/current/output/key entries; visible edit count={len(edits)}")
+
+    def run_compare(current: Path, expected_codes: set[str] | None, shot: str) -> dict:
+        baseline = baseline_csv
+        before = {item.resolve() for item in output_root.glob("drift_audit_*") if item.is_dir()}
+        window.set_focus()
+        set_text(edits[0], str(baseline))
+        set_text(edits[1], str(current))
+        set_text(edits[3], "id")
+        compare_button(window).click_input()
+        result_folder = wait_new_result(output_root, before)
+        result = validate_result(result_folder, expected_codes)
+        screenshots.append(capture(window, run_root / shot))
+        return result
+
+    try:
+        csv_result = run_compare(current_csv, {"column_added", "duplicate_key_rate_increased", "null_rate_increased"},
+                                 "installed-msix-csv-findings.png")
+        checks.append({"id": "csv_compare_anomaly_detection", "status": "PASS", "details": csv_result})
+        xlsx_result = run_compare(current_xlsx, {"column_added", "duplicate_key_rate_increased"},
+                                  "installed-msix-xlsx-findings.png")
+        checks.append({"id": "xlsx_compare_anomaly_detection", "status": "PASS", "details": xlsx_result})
+        expected_output = (Path(os.environ["LOCALAPPDATA"]) / "DataContractAuditor" / "Results").resolve()
+        if Path(csv_result["path"]).parent.resolve() != expected_output or Path(xlsx_result["path"]).parent.resolve() != expected_output:
+            raise AssertionError("The UI changed the default result folder or wrote outside LOCALAPPDATA")
+        checks.append({"id": "default_output_and_reopened_files", "status": "PASS",
+                       "details": {"root": str(expected_output), "csv": csv_result, "xlsx": xlsx_result}})
+
+        window.set_focus()
+        set_text(edits[0], str(baseline_csv))
+        set_text(edits[1], str(invalid_csv))
+        set_text(edits[3], "id")
+        compare_button(window).click_input()
+        dialog = wait_for(lambda: next((item for item in Desktop(backend="uia").windows()
+                                      if item.is_visible() and item.element_info.control_type == "Window"
+                                      and item.window_text() in {"Comparison failed", "監査失敗"}), None),
+                          timeout=30, description="invalid CSV error dialog")
+        dialog_text = "\n".join([dialog.window_text()] + [item.window_text() for item in dialog.descendants()])
+        if "duplicate" not in dialog_text.casefold() and "重複" not in dialog_text and "column names" not in dialog_text.casefold():
+            raise AssertionError(f"Invalid CSV error did not identify duplicate headers: {dialog_text[:300]}")
+        dialog.close()
+        checks.append({"id": "invalid_csv_error", "status": "PASS", "details": {"message": dialog_text[:500]}})
+        screenshots.append(capture(window, run_root / "installed-msix-error.png"))
+    except Exception as exc:
+        raise RuntimeError(f"Installed app file comparison failed: {exc}") from exc
+
+    screenshots.append(capture(window, run_root / "installed-msix-before-close.png"))
+    window.close()
+    process_alive = psutil_process(args.process_id)
+    wait_for(lambda: not process_alive(), timeout=30, description="normal app exit")
+    checks.append({"id": "normal_exit", "status": "PASS", "details": {"process_id": args.process_id}})
+
+    try:
+        os.startfile(f"shell:AppsFolder\\{args.app_user_model_id}")
+        relaunched = wait_for(lambda: next((item for item in Desktop(backend="uia").windows()
+                                          if item.is_visible() and item.window_text() == "Data Contract Auditor"), None),
+                              timeout=45, description="AUMID relaunch of installed app")
+        screenshots.append(capture(relaunched, run_root / "installed-msix-relaunch.png"))
+        relaunched.close()
+        checks.append({"id": "aumid_relaunch", "status": "PASS", "details": {"title": relaunched.window_text()}})
+    except Exception as exc:
+        raise RuntimeError(f"Installed app AUMID relaunch failed: {exc}") from exc
+
+    evidence_path = args.evidence_path.resolve()
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    screenshot_dir = evidence_path.parent / "screenshots"
+    screenshot_dir.mkdir(parents=True, exist_ok=True)
+    for screenshot in screenshots:
+        source_path = run_root / screenshot["file"]
+        destination_path = screenshot_dir / screenshot["file"]
+        shutil.copy2(source_path, destination_path)
+        screenshot["artifact_path"] = str(Path("screenshots") / screenshot["file"])
+        screenshot["sha256"] = sha256(destination_path)
+        screenshot["size_bytes"] = destination_path.stat().st_size
+    evidence = {
+        "schema_version": "dca-installed-msix-gui-qa/1",
+        "product": "Data Contract Auditor",
+        "execution_type": "INSTALLED_TEST_SIGNED_MSIX_GUI",
+        "candidate_package_sha256": args.package_sha256.lower(),
+        "app_user_model_id": args.app_user_model_id,
+        "host_os": platform_version(),
+        "status": "INSTALLED_PACKAGE_FUNCTIONAL_QA_PASS",
+        "checks": checks,
+        "screenshots": screenshots,
+        "localappdata_output_root": str(output_root),
+        "store_write_performed": False,
+        "certification_executed": False,
+        "publish_executed": False,
+    }
+    evidence_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"status": evidence["status"], "evidence": str(evidence_path),
+                      "candidate_package_sha256": evidence["candidate_package_sha256"]}))
+    return 0
+
+
+def psutil_process(process_id: int):
+    from psutil import pid_exists
+    return lambda: pid_exists(process_id)
+
+
+def platform_version() -> str:
+    import platform
+    return platform.platform()
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"INSTALLED_MSIX_QA_FAIL: {type(exc).__name__}: {exc}", file=sys.stderr)
+        raise SystemExit(1)

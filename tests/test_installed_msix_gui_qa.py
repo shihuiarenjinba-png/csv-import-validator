@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class InstalledMsixGuiQaContractTests(unittest.TestCase):
+    def test_driver_is_syntactically_valid_and_requires_candidate_sha(self):
+        source = (ROOT / "scripts" / "installed_msix_gui_qa.py").read_text(encoding="utf-8")
+        ast.parse(source)
+        for required in (
+            "--package-sha256", "candidate_package_sha256", "csv_compare_anomaly_detection",
+            "xlsx_compare_anomaly_detection", "default_output_and_reopened_files",
+            "language_switch", "normal_exit", "aumid_relaunch", "screenshots",
+            "INSTALLED_PACKAGE_FUNCTIONAL_QA_PASS",
+        ):
+            self.assertIn(required, source)
+
+    def test_driver_uses_actual_advanced_key_input_and_no_store_write(self):
+        source = (ROOT / "scripts" / "installed_msix_gui_qa.py").read_text(encoding="utf-8")
+        self.assertIn('named_button(window, {"詳細設定", "Advanced settings"})', source)
+        self.assertIn('set_text(edits[3], "id")', source)
+        self.assertIn('"store_write_performed": False', source)
+        self.assertIn('"certification_executed": False', source)
+        self.assertIn('"publish_executed": False', source)
+        self.assertNotIn("PARTNER_CENTER_CDP_URL", source)
+
+    def test_exact_candidate_workflow_is_pinned_and_separate_from_build(self):
+        source = (ROOT / ".github" / "workflows" / "store-msix-candidate.yml").read_text(encoding="utf-8")
+        for required in (
+            "qa_existing_candidate_1_0_1_0", "46154390667", "15267053130",
+            "5e21356f6e589cc1075099887b44b63a69d7f6b44742d39a43c6f256ab5a361a",
+            "4ae2574982adf0cfd5aabc31f55f27b555283904", "-PostLaunchScript",
+            "TEST_SIGNED_DERIVATIVE_ONLY=TRUE", "certification_submission_authorized",
+        ):
+            self.assertIn(required, source)
+        self.assertIn("actions: read", source)
+        self.assertNotIn("uploader.run --execute", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
