@@ -61,7 +61,7 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
             "TEST_SIGNED_DERIVATIVE_ONLY=TRUE", "certification_submission_authorized",
         ):
             self.assertIn(required, source)
-        self.assertIn("actions: read", source)
+        self.assertIn("python -m pip install -r candidate-source/requirements.txt pywinauto psutil pillow", source)
         self.assertNotIn("uploader.run --execute", source)
 
 
