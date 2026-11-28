@@ -374,7 +374,11 @@ def main() -> int:
         click_file_entry(window, "current")
         type_focused(window, str(current))
         submit_compare(window)
-        result_folder = wait_new_result(output_root, before)
+        try:
+            result_folder = wait_new_result(output_root, before)
+        except TimeoutError as exc:
+            geometry = window_geometry_report(window)
+            raise RuntimeError(f"{exc}; installed window title={window.window_text()!r}; geometry={json.dumps(geometry, separators=(chr(44), chr(58)))}") from exc
         result = validate_result(result_folder, expected_codes)
         screenshots.append(capture(window, run_root / shot))
         return result
