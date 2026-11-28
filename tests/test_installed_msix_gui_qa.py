@@ -14,7 +14,7 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
         for required in (
             "--package-sha256", "candidate_package_sha256", "csv_compare_anomaly_detection",
             "xlsx_compare_anomaly_detection", "default_output_and_reopened_files",
-            "language_switch", "normal_exit", "aumid_relaunch", "screenshots",
+            "language_switch", "normal_exit", "aumid_relaunch", "screenshots", "screen-relative", "install_bilingual_ui",
             "INSTALLED_PACKAGE_FUNCTIONAL_QA_PASS",
         ):
             self.assertIn(required, source)

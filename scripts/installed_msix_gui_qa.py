@@ -117,7 +117,7 @@ def named_button(window, names: set[str]):
                 try:
                     label = control.window_text().strip()
                     if label:
-                        labels.append(f"{control.element_info.control_type}:{label[:80]}")
+                        labels.append(f"{control.element_info.control_type}:{control.element_info.class_name}:{label[:80]}")
                 except Exception:
                     continue
         except Exception:
@@ -146,6 +146,34 @@ def language_switch_plan(title: str) -> dict[str, str]:
     if "データ契約監査" in title:
         return {"initial": "ja", "first_button": "English", "second_button": "日本語"}
     raise RuntimeError(f"Unrecognized installed DCA window title for language QA: {title!r}")
+
+
+def click_language_to(window, target_language: str) -> tuple[str, str]:
+    """Click the source-defined top-row Tk toggle; confirm by the app title."""
+    from pywinauto.mouse import click
+    rect = window.rectangle()
+    if rect.width() < 600 or rect.height() < 400:
+        raise RuntimeError(f"Installed DCA window is unexpectedly small: {rect}")
+    phrase = "Data Contract Auditor" if target_language == "en" else "データ契約監査"
+    # install_bilingual_ui packs a 10-character tk.Button next to the fixed
+    # 'Language / 言語' label at the right edge of the first content row.
+    # Tk's children are not exposed in Windows Server UIA, so use the source-bound
+    # geometric hitbox and require a visible title transition before accepting it.
+    x_ratios = (0.162, 0.155, 0.169, 0.176, 0.148, 0.184)
+    y_ratios = (0.083, 0.073, 0.093)
+    window.set_focus()
+    for y_ratio in y_ratios:
+        for x_ratio in x_ratios:
+            point = (rect.right - round(rect.width() * x_ratio),
+                     rect.top + round(rect.height() * y_ratio))
+            click(button="left", coords=point)
+            try:
+                title = wait_for(lambda: window.window_text() if phrase in window.window_text() else None,
+                                 timeout=0.8, description=f"{target_language} app title")
+                return title, f"screen-relative:{x_ratio:.3f},{y_ratio:.3f}"
+            except TimeoutError:
+                continue
+    raise RuntimeError(f"Could not activate the source-defined language toggle for {target_language}")
 
 
 def wait_for_title(window, language: str) -> str:
@@ -223,7 +251,7 @@ def main() -> int:
 
     checks: list[dict] = []
     screenshots: list[dict] = []
-    run_root = Path(os.environ["RUNNER_TEMP"]) / f"dca-installed-msix-functional-{args.package_sha256[:12]}-{uuid.uuid4().hex[:12]}"
+    run_root = args.evidence_path.resolve().parent / f"screenshots-staging-{args.package_sha256[:12]}-{uuid.uuid4().hex[:8]}"
     run_root.mkdir(parents=True, exist_ok=False)
     output_root = Path(os.environ["LOCALAPPDATA"]) / "DataContractAuditor" / "Results"
     output_root.mkdir(parents=True, exist_ok=True)
@@ -263,17 +291,15 @@ def main() -> int:
     # often start in en-US, while local Windows profiles may start in Japanese.
     try:
         switch_plan = language_switch_plan(title_before)
-        named_button(window, {switch_plan["first_button"]}).click_input()
         if switch_plan["initial"] == "en":
-            title_ja = wait_for_title(window, "ja")
-            named_button(window, {switch_plan["second_button"]}).click_input()
-            title_en = wait_for_title(window, "en")
+            title_ja, target_point = click_language_to(window, "ja")
+            title_en, _ = click_language_to(window, "en")
         else:
-            title_en = wait_for_title(window, "en")
-            named_button(window, {switch_plan["second_button"]}).click_input()
-            title_ja = wait_for_title(window, "ja")
+            title_en, target_point = click_language_to(window, "en")
+            title_ja, _ = click_language_to(window, "ja")
         checks.append({"id": "language_switch", "status": "PASS",
-                       "details": {"initial_title": title_before, "english_title": title_en, "japanese_title": title_ja}})
+                       "details": {"initial_title": title_before, "english_title": title_en,
+                                   "japanese_title": title_ja, "control_hit_test": target_point}})
     except Exception as exc:
         raise RuntimeError(f"Installed app language switch failed: {exc}") from exc
 
