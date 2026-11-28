@@ -99,6 +99,21 @@ def named_button(window, names: set[str]):
     return matches[0]
 
 
+def language_switch_plan(title: str) -> dict[str, str]:
+    """Return a round-trip plan based on the installed app's observed language."""
+    if "Data Contract Auditor" in title:
+        return {"initial": "en", "first_button": "日本語", "second_button": "English"}
+    if "データ契約監査" in title:
+        return {"initial": "ja", "first_button": "English", "second_button": "日本語"}
+    raise RuntimeError(f"Unrecognized installed DCA window title for language QA: {title!r}")
+
+
+def wait_for_title(window, language: str) -> str:
+    phrase = "Data Contract Auditor" if language == "en" else "データ契約監査"
+    return wait_for(lambda: window.window_text() if phrase in window.window_text() else None,
+                    description=f"{language} app title")
+
+
 def wait_new_result(output_root: Path, existing: set[Path], timeout: float = 120.0) -> Path:
     def find():
         candidates = [item for item in output_root.glob("drift_audit_*")
@@ -204,18 +219,19 @@ def main() -> int:
     screenshots.append(capture(window, run_root / "installed-msix-initial.png"))
     title_before = window.window_text()
 
-    # Exercise the actual installed app's built-in language button in both directions.
+    # Derive the initial language from the actual installed window; hosted runners
+    # often start in en-US, while local Windows profiles may start in Japanese.
     try:
-        button = named_button(window, {"English"})
-        button.click_input()
-        title_en = wait_for(lambda: window.window_text() if "Data Contract Auditor" in window.window_text() else None,
-                            description="English app title")
-        named_button(window, {"日本語"}).click_input()
-        title_ja = wait_for(lambda: window.window_text() if "データ契約監査" in window.window_text() else None,
-                            description="Japanese app title")
-        named_button(window, {"English"}).click_input()
-        wait_for(lambda: window.window_text() if "Data Contract Auditor" in window.window_text() else None,
-                 description="English title after switching back")
+        switch_plan = language_switch_plan(title_before)
+        named_button(window, {switch_plan["first_button"]}).click_input()
+        if switch_plan["initial"] == "en":
+            title_ja = wait_for_title(window, "ja")
+            named_button(window, {switch_plan["second_button"]}).click_input()
+            title_en = wait_for_title(window, "en")
+        else:
+            title_en = wait_for_title(window, "en")
+            named_button(window, {switch_plan["second_button"]}).click_input()
+            title_ja = wait_for_title(window, "ja")
         checks.append({"id": "language_switch", "status": "PASS",
                        "details": {"initial_title": title_before, "english_title": title_en, "japanese_title": title_ja}})
     except Exception as exc:

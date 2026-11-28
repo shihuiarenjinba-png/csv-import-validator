@@ -28,6 +28,16 @@ class InstalledMsixGuiQaContractTests(unittest.TestCase):
         self.assertIn('"publish_executed": False', source)
         self.assertNotIn("PARTNER_CENTER_CDP_URL", source)
 
+    def test_language_qa_derives_round_trip_from_initial_locale(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("installed_msix_gui_qa", ROOT / "scripts" / "installed_msix_gui_qa.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.language_switch_plan("Data Contract Auditor"),
+                         {"initial": "en", "first_button": "日本語", "second_button": "English"})
+        self.assertEqual(module.language_switch_plan("データ契約監査"),
+                         {"initial": "ja", "first_button": "English", "second_button": "日本語"})
+
     def test_screenshot_capture_falls_back_when_uia_returns_none(self):
         import importlib.util
         import sys
