@@ -182,6 +182,37 @@ def wait_for_title(window, language: str) -> str:
                     description=f"{language} app title")
 
 
+def duplicate_header_dialog(Desktop, main_handle: int):
+    """Find the actual visible validation dialog by content, not localized title alone."""
+    diagnostic = []
+    for backend in ("uia", "win32"):
+        try:
+            for item in Desktop(backend=backend).windows():
+                try:
+                    if not item.is_visible() or item.handle == main_handle:
+                        continue
+                    title = item.window_text().strip()
+                    parts = [title]
+                    for child in item.descendants()[:80]:
+                        try:
+                            text = child.window_text().strip()
+                            if text:
+                                parts.append(text)
+                        except Exception:
+                            continue
+                    combined = "\n".join(parts)
+                    diagnostic.append({"backend": backend, "title": title, "text": combined[:600]})
+                    lowered = combined.casefold()
+                    if ("duplicate" in lowered or "column names" in lowered or
+                            "重複" in combined or "列名" in combined):
+                        return item, combined, diagnostic
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return None, None, diagnostic
+
+
 def wait_new_result(output_root: Path, existing: set[Path], timeout: float = 120.0) -> Path:
     def find():
         candidates = [item for item in output_root.glob("drift_audit_*")
@@ -431,15 +462,14 @@ def main() -> int:
         click_file_entry(window, "current")
         type_focused(window, str(invalid_csv))
         submit_compare(window)
-        dialog = wait_for(lambda: next((item for item in Desktop(backend="uia").windows()
-                                      if item.is_visible() and item.element_info.control_type == "Window"
-                                      and item.window_text() in {"Comparison failed", "監査失敗"}), None),
-                          timeout=30, description="invalid CSV error dialog")
-        dialog_text = "\n".join([dialog.window_text()] + [item.window_text() for item in dialog.descendants()])
-        if "duplicate" not in dialog_text.casefold() and "重複" not in dialog_text and "column names" not in dialog_text.casefold():
+        dialog, dialog_text, dialog_diagnostics = wait_for(
+            lambda: (lambda result: result[:2] if result[0] is not None else None)(
+                duplicate_header_dialog(Desktop, window.handle)),
+            timeout=30, description="invalid CSV duplicate-header error dialog")
+        if "duplicate" not in dialog_text.casefold() and "重複" not in dialog_text and "column names" not in dialog_text.casefold() and "列名" not in dialog_text:
             raise AssertionError(f"Invalid CSV error did not identify duplicate headers: {dialog_text[:300]}")
         dialog.close()
-        checks.append({"id": "invalid_csv_error", "status": "PASS", "details": {"message": dialog_text[:500]}})
+        checks.append({"id": "invalid_csv_error", "status": "PASS", "details": {"message": dialog_text[:500], "visible_dialogs": dialog_diagnostics[:8]}})
         screenshots.append(capture(window, run_root / "installed-msix-error.png"))
     except Exception as exc:
         raise RuntimeError(f"Installed app file comparison failed: {exc}") from exc
